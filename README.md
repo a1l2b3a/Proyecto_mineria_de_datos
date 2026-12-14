@@ -1,4 +1,4 @@
-# ¿Qué hace Bolivia con su basura? Censo 2024
+# ¿Qué hace La Paz con su basura? Censo 2024
 
 Proyecto de Alba Bautista para Minería de Datos I.
 
