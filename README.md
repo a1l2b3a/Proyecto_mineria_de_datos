@@ -19,3 +19,6 @@ Identificar patrones territoriales y por edad en la gestión de residuos domicil
 
 CRISP-DM: comprensión del problema, comprensión de los datos, preparación, modelado, evaluación y despliegue. Se documenta en un `informe.Rmd`.
 
+## Nota
+
+Se empleó la data del Censo de Población y Vivienda. Por el peso de la base de datos no se subió al repositorio. 
