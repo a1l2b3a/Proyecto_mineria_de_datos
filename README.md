@@ -2,7 +2,7 @@
 
 Proyecto de Alba Bautista para Minería de Datos I.
 
-**Dashboard:** <https://USUARIO.github.io/REPOSITORIO/>
+**Dashboard:** <https://a1l2b3a.github.io/Proyecto_mineria_de_datos/>
 
 ## Objetivo
 
