@@ -21,4 +21,4 @@ CRISP-DM: comprensión del problema, comprensión de los datos, preparación, mo
 
 ## Nota
 
-Se empleó la data del Censo de Población y Vivienda. Por el peso de la base de datos no se subió al repositorio. 
+Se empleó la data del Censo de Población y Vivienda 2024. Por el peso de la base de datos no se subió al repositorio. 
