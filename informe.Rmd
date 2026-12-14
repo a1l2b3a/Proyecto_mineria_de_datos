@@ -1,0 +1,182 @@
+---
+title: "Gestión de residuos en Bolivia y La Paz: un análisis con el Censo 2024"
+author: "Alba Bautista Ayaviri"
+date: "Diciembre 2026"
+lang: es
+output: word_document
+bibliography: referencias.bib
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
+                      fig.width = 6.3, fig.height = 2.6, dpi = 200)
+library(dplyr)
+library(ggplot2)
+library(scales)
+library(cluster)
+library(factoextra) 
+library(knitr)
+
+r <- readRDS("C:/Users/PCs/OneDrive/Documentos/mineria_datos/resumen.rds")
+limpieza <- read.csv("C:/Users/PCs/OneDrive/Documentos/mineria_datos/limpieza.csv", fileEncoding = "UTF-8-BOM")
+
+metodos <- c("Contenedor público", "Carro basurero", "Terreno baldío o calle",
+             "Río", "Quema", "Entierro", "Otra forma")
+pal <- setNames(c("#2a9d8f", "#1d4e89", "#f4a261", "#4cc9f0",
+                  "#d62828", "#8d5524", "#adb5bd"), metodos)
+deps <- c("Chuquisaca", "La Paz", "Cochabamba", "Oruro", "Potosí",
+          "Tarija", "Santa Cruz", "Beni", "Pando")
+etiquetar <- function(d) mutate(as.data.frame(d), met = factor(met, 1:7, metodos))
+pc <- function(x) percent(x, accuracy = 0.1, decimal.mark = ",")
+resumir <- function(d) summarise(d,
+  rec = sum(N[as.integer(met) <= 2]) / sum(N),
+  quema = sum(N[met == "Quema"]) / sum(N), .groups = "drop")
+
+dep <- etiquetar(r$dep) |> mutate(dep = deps[dep])
+mun <- etiquetar(r$mun) |> left_join(as.data.frame(r$nom), by = "c_ut")
+edad <- etiquetar(r$edad)
+
+metro <- c("020101", "020102", "020103", "020104", "020105",
+           "020801", "021201", "021202")
+lp <- mun |> filter(substr(c_ut, 1, 2) == "02") |>
+  mutate(zona = case_when(
+    c_ut %in% metro ~ "Área metropolitana",
+    substr(c_ut, 3, 4) %in% c("11", "14", "20") ~ "Yungas",
+    TRUE ~ "Resto rural"))
+
+nac <- dep |> group_by(dep) |> resumir()
+tot_lp <- resumir(lp)
+zonas <- lp |> group_by(zona) |> resumir()
+top <- lp |> group_by(c_ut) |> slice_max(N, n = 1, with_ties = FALSE) |> ungroup()
+pred <- table(top$met)
+
+lp_edad <- edad |> filter(dep == 2) |>
+  group_by(edad) |> mutate(p = N / sum(N)) |> ungroup()
+
+lpe <- lp_edad |> group_by(edad) |>
+  summarise(rec   = sum(p[as.integer(met) <= 2]),   # contenedor + carro
+            con   = sum(p[met == "Contenedor público"]),
+            quema = sum(p[met == "Quema"]))
+
+# porcentaje más alto entre los demás métodos
+otros_max <- max(lp_edad$p[as.integer(lp_edad$met) %in% c(3, 4, 6, 7)])
+
+# Modelo
+ancho <- lp |> select(c_ut, municipio, met, N) |>
+  tidyr::pivot_wider(names_from = met, values_from = N, values_fill = 0,
+                     names_expand = TRUE)
+X <- prop.table(as.matrix(ancho[metodos]), 1)
+D <- dist(X, method = "manhattan")
+set.seed(123)
+hopkins <- get_clust_tendency(X, n = nrow(X) - 1, graph = FALSE)$hopkins_stat
+ks <- 2:8
+mods <- lapply(ks, \(k) pam(D, k = k, diss = TRUE))
+codo <- data.frame(k = ks,
+  costo = sapply(mods, \(m) m$objective[["swap"]] * nrow(X)),
+  silueta = sapply(mods, \(m) m$silinfo$avg.width))
+K <- 2
+pm <- mods[[which(ks == K)]]
+# Grupo A = el de menor quema promedio
+orden <- rank(tapply(X[, "Quema"], pm$clustering, mean))
+ancho$grupo <- LETTERS[orden[as.character(pm$clustering)]]
+perfil <- data.frame(Grupo = ancho$grupo, X, check.names = FALSE) |>
+  group_by(Grupo) |>
+  summarise(Municipios = n(), across(all_of(metodos), mean))
+grupo_de <- function(cod) ancho$grupo[ancho$c_ut == cod]
+```
+
+# Introducción y objetivo
+
+La ciudad de La Paz, Bolivia, genera entre 550 y 700 toneladas de residuos sólidos. Este alarmante nivel de generación de basura motivó una investigación sobre cómo los hogares eliminan sus desechos. Para ello, se realizó un estudio de microdatos a partir del Censo de Población y Vivienda 2024, con datos agregados a nivel departamental y municipal en los municipios paceños. De esta manera, se podrá identificar la gestión predominante y sentar una base para la construcción de políticas, mostrando cómo esta cuestión condiciona la contaminación del aire, el suelo y el agua. El objetivo de este trabajo es identificar patrones territoriales y por edad en la gestión de residuos en Bolivia y agrupar los municipios del departamento de La Paz con prácticas similares.
+
+# Descripción del dataset
+
+Se usaron los microdatos de vivienda y persona del Censo de Población y Vivienda 2024 [@ine2024]. La variable principal es `v11_basura`, que presenta siete métodos de gestión de residuos. De la base de personas se toman el parentesco, la edad y el departamento de residencia habitual. Las bases se unen por departamento, provincia, municipio y número de vivienda. Los nombres de municipios provienen de una lista de códigos del INE [@inece].
+
+# Metodología
+
+Para el trabajo se siguió CRISP-DM [@provost2013] con RStudio:
+
+1. **Comprensión del problema:** Analizar qué métodos usar según el objetivo del estudio y en hogares con qué características.
+2. **Comprensión de los datos:** Explotar las bases de datos para encontrar variables de interés y los códigos necesarios para comenzar.
+3. **Preparación:** Seleccionar columnas de interés, limpieza de los datos, filtro de respuestas válidas (1 a 7), control de duplicados, unión, edades de jefes de hogar entre 15 y 110 años y agregación.
+4. **Modelado:** Para cada municipio se describen siete proporciones, una por cada método de gestión de residuos. Se aplica PAM (k-medoids) con distancia Manhattan [@tan2019].
+5. **Evaluación:** Se vieron el estadístico de Hopkins, el método del codo y silueta promedio [@tan2019].
+6. **Despliegue:** Realizar un dashboard interactivo en flexdashboard y repositorio en GitHub.
+7. **Uso de IA:** Se usó IA generativa como apoyo al realizar el código, especialmente con los aspectos necesarios para subir el trabajo al repositorio de GitHub, y para corregir ortografía, mejorar la redacción y eliminar redundancias en el informe.
+
+```{r}
+kable(limpieza, col.names = c("Paso de limpieza", "Registros"),
+      format.args = list(big.mark = ".", decimal.mark = ","),
+      caption = "Registro de la preparación de datos")
+```
+
+No se imputa el método de eliminación, por ser la variable de interés. No se ponderan los datos porque provienen de un censo. No se estandarizan las proporciones porque comparten la misma escala.
+
+# Resultados y análisis
+
+## Panorama nacional
+
+```{r, fig.cap="Personas según método y departamento de residencia habitual"}
+dep |> group_by(dep) |> mutate(p = N / sum(N)) |> ungroup() |>
+  ggplot(aes(dep, p, fill = met)) + geom_col() + coord_flip() +
+  scale_fill_manual(values = pal) + scale_y_continuous(labels = percent) +
+  labs(x = NULL, y = NULL, fill = NULL) + theme_minimal(base_size = 9)
+```
+
+La recolección (contenedor o carro basurero) alcanza su máximo en `r nac$dep[which.max(nac$rec)]` (`r pc(max(nac$rec))`) y su mínimo en `r nac$dep[which.min(nac$rec)]` (`r pc(min(nac$rec))`). La quema es más frecuente en `r nac$dep[which.max(nac$quema)]` (`r pc(max(nac$quema))`). Estos tres métodos son los más relevantes en comparación a los otros cuatro que no tienen mayor participación entre los departamentos.
+
+## La Paz
+
+En el departamento, el `r pc(tot_lp$rec)` de las viviendas accede a recolección y el `r pc(tot_lp$quema)` quema su basura. Sin embargo, el promedio departamental oculta grandes diferencias que podemos observar entre la zona metropolitana, los Yungas y rural.
+
+```{r}
+zonas |> transmute(Zona = zona, `Recolección` = pc(rec), Quema = pc(quema)) |>
+  kable(caption = "Recolección y quema por zona (viviendas)")
+```
+
+La quema es el método predominante en `r pred[["Quema"]]` de los `r nrow(top)` municipios, frente a `r pred[["Carro basurero"]]` en los que predomina el carro basurero y `r pred[["Contenedor público"]]` donde prevalece el contenedor. La diferencia respecto al total departamental se debe a que las ciudades concentran gran parte de las viviendas.
+
+## Brecha generacional
+
+```{r, fig.cap="La Paz: método según edad del jefe o jefa de hogar", fig.height=2.4}
+edad |> filter(dep == 2) |> group_by(edad) |> mutate(p = N / sum(N)) |>
+  ungroup() |>
+  ggplot(aes(edad, p, color = met, group = met)) + geom_line() + geom_point() +
+  scale_color_manual(values = pal) + scale_y_continuous(labels = percent) +
+  labs(x = "Edad", y = NULL, color = NULL) + theme_minimal(base_size = 9)
+```
+
+La recolección pasa de `r pc(lpe$rec[1])` en los hogares con jefatura de 15 a 24 años a `r pc(lpe$rec[3])` en los de 35 a 44, y baja a `r pc(lpe$rec[6])` en los de 65 años o más. Por otro lado, el uso de contenedores sube desde `r pc(lpe$con[1])` hasta alcanzar su punto máximo de `r pc(lpe$con[4])` en el grupo de 45 a 54 años. La quema, uno de los métodos más riesgosos, disminuye de `r pc(lpe$quema[1])` en el grupo de 15 a 24 años hasta un mínimo de `r pc(lpe$quema[3])` en el de 35 a 44, pero vuelve a subir a `r pc(lpe$quema[6])` en los de 65 años o más. Los demás métodos se mantienen bajos en todas las edades, sin superar el `r pc(otros_max)`. Estas diferencias son descriptivas: el área de residencia (urbana o rural) puede explicar gran parte de esta variación, ya que los hogares con jefatura adulta mayor tienen mayor presencia en zonas rurales sin cobertura formal.
+
+## Agrupamiento de municipios
+
+```{r}
+codo |> mutate(costo = round(costo, 1), silueta = round(silueta, 3)) |>
+  kable(col.names = c("k", "Suma de distancias", "Silueta"),
+        caption = "Evaluación del número de grupos")
+```
+
+El estadístico de Hopkins (`r round(hopkins, 3)`) sugiere que sí existe tendencia al agrupamiento. Dado que el método del codo no presenta un quiebre claro, se eligió k = `r K` por obtener la mayor silueta (`r round(codo$silueta[codo$k == K], 2)`)valor que, en una escala de -1 a 1, indica una separación moderada entre los grupos.
+
+```{r}
+perfil |> mutate(across(all_of(metodos), pc)) |> t() |> 
+  kable(caption = "Perfil de los grupos (promedio de sus municipios)")
+```
+
+El grupo A reúne `r perfil$Municipios[1]` municipios, con una quema promedio de `r pc(perfil$Quema[1])`, mientras que el grupo B reúne `r perfil$Municipios[2]`, con una quema promedio de `r pc(perfil$Quema[2])`. Las ciudades de La Paz y El Alto pertenecen al grupo `r grupo_de("020105")` junto a otros municipios como el de Mecapaca. Este grupo concentra a los municipios con menor índice de quema y mayor uso del carro basurero o del contenedor de basura. La separación con el grupo B nos indica dónde conviene priorizar estos servicios de recolección, empezando por el grupo con más quema.
+
+```{r, fig.cap="Proyección MDS de la distancia Manhattan", fig.height=2.4}
+co <- cmdscale(D, k = 2)
+ggplot(data.frame(x = co[, 1], y = co[, 2], Grupo = ancho$grupo),
+       aes(x, y, color = Grupo)) + geom_point() +
+  labs(x = "Dimensión 1", y = "Dimensión 2") + theme_minimal(base_size = 9)
+```
+
+## Limitaciones y conclusiones
+
+Entre las limitaciones que presenta el análisis destaca el corte temporal del estudio: si se hubiese cruzado con datos de censos pasados, se tendrían resultados más completos y con una perspectiva de cambio en el tiempo, más allá de la comparación entre edades que se presentó. También sería valioso contar con registros sobre la cantidad de basura para conocer el volumen específico tratado por cada método y así definir qué medidas priorizar según la cantidad, el lugar y la forma predominante. Además, ayudaría mucho tener el detalle de qué prácticas corresponden a la categoría «otros», para ver si hay un aumento en alternativas sustentables como el compost.
+
+En conclusión, se escogió el $k$ con mayor silueta, que en este caso es 2. A partir de estos grupos se comparó a los municipios, dando como resultado una marcada brecha territorial: la recolección se concentra en el área metropolitana, mientras que la quema domina en la mayoría de los demás municipios.
+
+# Referencias

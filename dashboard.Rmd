@@ -1,0 +1,228 @@
+---
+title: "¿Qué hace Bolivia con su basura? Censo 2024"
+output:
+  flexdashboard::flex_dashboard:
+    theme: flatly
+    vertical_layout: scroll
+    source_code: embed
+---
+
+```{r setup, include=FALSE}
+library(flexdashboard)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(plotly)
+library(DT)
+library(scales)
+library(cluster)
+library(factoextra)
+
+r <- readRDS("C:/Users/PCs/OneDrive/Documentos/mineria_datos/resumen.rds")
+
+metodos <- c("Contenedor público", "Carro basurero", "Terreno baldío o calle",
+             "Río", "Quema", "Entierro", "Otra forma")
+pal <- setNames(c("#2a9d8f", "#1d4e89", "#f4a261", "#4cc9f0",
+                  "#d62828", "#8d5524", "#adb5bd"), metodos)
+deps <- c("Chuquisaca", "La Paz", "Cochabamba", "Oruro", "Potosí",
+          "Tarija", "Santa Cruz", "Beni", "Pando")
+
+etiquetar <- function(d) mutate(as.data.frame(d),
+                                met = factor(met, 1:7, metodos))
+dep  <- etiquetar(r$dep) |> mutate(dep = deps[dep])
+mun  <- etiquetar(r$mun) |> left_join(as.data.frame(r$nom), by = "c_ut")
+edad <- etiquetar(r$edad)
+
+barras <- function(d, x) {
+  g <- ggplot(d, aes({{ x }}, p, fill = met,
+                     text = paste0({{ x }}, "<br>", met, ": ",
+                                   percent(p, 0.1)))) +
+    geom_col() + coord_flip() +
+    scale_fill_manual(values = pal) +
+    scale_y_continuous(labels = percent) +
+    labs(x = NULL, y = NULL, fill = NULL) +
+    theme_minimal()
+  ggplotly(g, tooltip = "text") |> layout(legend = list(orientation = "h"))
+}
+
+# La Paz: zonas según código de municipio (verificar con los nombres)
+metro <- c("020101", "020102", "020103", "020104", "020105",
+           "020801", "021201", "021202")
+lp <- mun |>
+  filter(substr(c_ut, 1, 2) == "02") |>
+  mutate(zona = case_when(
+    c_ut %in% metro ~ "Área metropolitana",
+    substr(c_ut, 3, 4) %in% c("11", "14", "20") ~ "Yungas",
+    TRUE ~ "Resto rural"))
+
+top <- lp |>
+  group_by(c_ut) |> mutate(p = N / sum(N)) |>
+  slice_max(p, n = 1, with_ties = FALSE) |> ungroup() |>
+  arrange(met, p) |>
+  mutate(municipio = factor(municipio, levels = unique(municipio)))
+```
+
+Panorama nacional
+=====================================
+
+### Personas según método, por departamento de residencia habitual {data-height=600}
+
+```{r}
+d <- dep |> group_by(dep) |> mutate(p = N / sum(N)) |> ungroup()
+orden <- d |> filter(met == "Carro basurero") |> arrange(p) |> pull(dep)
+barras(mutate(d, dep = factor(dep, orden)), dep)
+```
+
+La Paz {data-orientation=rows}
+=====================================
+
+Row {data-height=420}
+-------------------------------------
+
+### Departamento de La Paz (viviendas)
+
+```{r}
+lp |> count(met, wt = N) |>
+  mutate(p = n / sum(n), depto = "La Paz") |>
+  barras(depto)
+```
+
+### Metropolitana, Yungas y resto rural
+
+```{r}
+lp |> count(zona, met, wt = N) |>
+  group_by(zona) |> mutate(p = n / sum(n)) |> ungroup() |>
+  barras(zona)
+```
+
+Row {data-height=1700}
+-------------------------------------
+
+### Ranking de municipios según su método predominante
+
+```{r, fig.height=17}
+g <- ggplot(top, aes(municipio, p, fill = met,
+                     text = paste0(municipio, " (", zona, ")<br>", met,
+                                   ": ", percent(p, 0.1)))) +
+  geom_col() + coord_flip() +
+  scale_fill_manual(values = pal) +
+  scale_y_continuous(labels = percent) +
+  labs(x = NULL, y = NULL, fill = NULL) +
+  theme_minimal()
+ggplotly(g, tooltip = "text", height = 1600)
+```
+
+Brecha generacional
+=====================================
+
+### Bolivia: método según edad del jefe o jefa de hogar {data-height=450}
+
+```{r}
+g <- edad |> count(edad, met, wt = N) |>
+  group_by(edad) |> mutate(p = n / sum(n)) |> ungroup() |>
+  ggplot(aes(edad, p, fill = met, group = met)) +
+  geom_area() +
+  scale_fill_manual(values = pal) +
+  scale_y_continuous(labels = percent) +
+  labs(x = "Edad", y = NULL, fill = NULL) +
+  theme_minimal()
+ggplotly(g)
+```
+
+### La Paz: tendencia por grupo de edad {data-height=450}
+
+```{r}
+g <- edad |> filter(dep == 2) |>
+  group_by(edad) |> mutate(p = N / sum(N)) |> ungroup() |>
+  ggplot(aes(edad, p, color = met, group = met)) +
+  geom_line(linewidth = 1) + geom_point() +
+  scale_color_manual(values = pal) +
+  scale_y_continuous(labels = percent) +
+  labs(x = "Edad", y = NULL, color = NULL) +
+  theme_minimal()
+ggplotly(g)
+```
+
+Clústeres de La Paz {data-orientation=rows}
+=====================================
+
+```{r modelo}
+# Modelado: k-medoids (PAM) sobre proporciones, distancia Manhattan
+ancho <- lp |>   # solo municipios del departamento de La Paz
+  select(c_ut, municipio, met, N) |>
+  pivot_wider(names_from = met, values_from = N, values_fill = 0,
+              names_expand = TRUE)
+X <- prop.table(as.matrix(ancho[metodos]), 1)
+D <- dist(X, method = "manhattan")
+
+# Agrupabilidad: estadístico de Hopkins (> 0.75 sugiere grupos)
+set.seed(123)
+hopkins <- get_clust_tendency(X, n = nrow(X) - 1, graph = FALSE)$hopkins_stat
+
+ks <- 2:8
+mods <- lapply(ks, \(k) pam(D, k = k, diss = TRUE))
+codo <- data.frame(
+  k = ks,
+  costo = sapply(mods, \(m) m$objective[["swap"]] * nrow(X)),
+  silueta = sapply(mods, \(m) m$silinfo$avg.width))
+
+K <- 2   # ajustar mirando el codo y la silueta
+pm <- mods[[which(ks == K)]]
+ancho$cluster <- factor(pm$clustering)
+```
+
+Row {data-height=380}
+-------------------------------------
+
+### Método del codo
+
+```{r}
+plot_ly(codo, x = ~k, y = ~costo, type = "scatter", mode = "lines+markers",
+        text = ~paste("Silueta:", round(silueta, 3))) |>
+  layout(yaxis = list(title = "Suma de distancias al medoide"))
+```
+
+### Silueta promedio (Manhattan)
+
+```{r}
+plot_ly(codo, x = ~k, y = ~silueta, type = "scatter", mode = "lines+markers") |>
+  layout(title = paste("Hopkins:", round(hopkins, 3)),
+         yaxis = list(title = "Silueta promedio"))
+```
+
+### Proyección de los grupos (MDS, Manhattan)
+
+```{r}
+co <- cmdscale(D, k = 2)
+plot_ly(x = co[, 1], y = co[, 2], color = ancho$cluster,
+        type = "scatter", mode = "markers", text = ancho$municipio)
+```
+
+Row {data-height=260}
+-------------------------------------
+
+### Perfil de cada clúster (promedio de sus municipios)
+
+```{r}
+data.frame(cluster = ancho$cluster, X, check.names = FALSE) |>
+  group_by(cluster) |>
+  summarise(Municipios = n(), across(all_of(metodos), mean)) |>
+  datatable(rownames = FALSE, options = list(dom = "t", scrollX = TRUE)) |>
+  formatPercentage(metodos, 1)
+```
+
+Row {data-height=600}
+-------------------------------------
+
+### Buscador de municipios
+
+```{r}
+tabla <- data.frame(Zona = lp$zona[match(ancho$c_ut, lp$c_ut)],
+                    Municipio = ancho$municipio,
+                    Cluster = ancho$cluster,
+                    Predominante = metodos[max.col(X, ties.method = "first")],
+                    X, check.names = FALSE)
+datatable(tabla, rownames = FALSE, filter = "top",
+          options = list(pageLength = 10, scrollX = TRUE)) |>
+  formatPercentage(metodos, 1)
+```
